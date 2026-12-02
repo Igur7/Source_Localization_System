@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <esp_timer.h>
 
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
@@ -28,13 +29,21 @@ SquareSoundLocalizationService::SquareSoundLocalizationService(
       _motionScoutDetector(config.motionScoutConfig) {}
 
 bool SquareSoundLocalizationService::takeLatestAngle(float& angleDegrees) {
-  if (!_angleAvailable) {
-    return false;
-  }
-
-  angleDegrees = _latestAngleDegrees;
-  _angleAvailable = false;
+  Measurement measurement;
+  if (!takeLatestMeasurement(measurement)) return false;
+  angleDegrees = measurement.angleDegrees;
   return true;
+}
+
+bool SquareSoundLocalizationService::takeLatestMeasurement(Measurement& measurement) {
+  portENTER_CRITICAL(&_measurementMux);
+  const bool available = _measurementAvailable;
+  if (available) {
+    measurement = _latestMeasurement;
+    _measurementAvailable = false;
+  }
+  portEXIT_CRITICAL(&_measurementMux);
+  return available;
 }
 
 bool SquareSoundLocalizationService::onStart() {
@@ -62,7 +71,9 @@ bool SquareSoundLocalizationService::onStart() {
     return false;
   }
 
-  _angleAvailable = false;
+  portENTER_CRITICAL(&_measurementMux);
+  _measurementAvailable = false;
+  portEXIT_CRITICAL(&_measurementMux);
   _lastAnalysisAtMs = 0;
   _smoothingIndex = 0;
   _smoothingCount = 0;
@@ -97,6 +108,8 @@ void SquareSoundLocalizationService::onLoop() {
   const size_t sampleCount = (diagonalASamples < diagonalBSamples)
                                  ? diagonalASamples
                                  : diagonalBSamples;
+  // Timestamp the completed I2S read, before FFT and angle estimation.
+  const uint64_t measuredAtUs = static_cast<uint64_t>(esp_timer_get_time());
 
   float maximumRms = 0.0f;
   for (size_t microphone = 0; microphone < kMicrophoneCount; ++microphone) {
@@ -145,8 +158,9 @@ void SquareSoundLocalizationService::onLoop() {
 
   float angleDegrees = 0.0f;
   float quality = 0.0f;
-  if (estimateAngle(sampleCount, angleDegrees, quality)) {
-    publishAngle(angleDegrees, quality);
+  float residualMeters = 0.0f;
+  if (estimateAngle(sampleCount, angleDegrees, quality, residualMeters)) {
+    publishAngle(angleDegrees, quality, residualMeters, measuredAtUs);
   }
 }
 
@@ -154,7 +168,9 @@ void SquareSoundLocalizationService::onStop() {
   _diagonalBMics.end();
   _diagonalAMics.end();
   releaseBuffers();
-  _angleAvailable = false;
+  portENTER_CRITICAL(&_measurementMux);
+  _measurementAvailable = false;
+  portEXIT_CRITICAL(&_measurementMux);
 }
 
 size_t SquareSoundLocalizationService::nextPowerOfTwo(size_t value) {
@@ -380,7 +396,8 @@ SquareSoundLocalizationService::estimatePairDelay(uint8_t first,
 
 bool SquareSoundLocalizationService::estimateAngle(size_t sampleCount,
                                                    float& angleDegrees,
-                                                   float& quality) {
+                                                   float& quality,
+                                                   float& residualMeters) {
 
   // Obie pary należą w całości do jednego kontrolera I2S:
   // A = top-left - bottom-right, B = top-right - bottom-left.
@@ -451,7 +468,7 @@ bool SquareSoundLocalizationService::estimateAngle(size_t sampleCount,
   while (angleDegrees < 0.0f) angleDegrees += 360.0f;
   while (angleDegrees >= 360.0f) angleDegrees -= 360.0f;
 
-  const float residualMeters = sqrtf(bestCost);
+  residualMeters = sqrtf(bestCost);
   if (residualMeters > _config.maximumResidualMeters) {
     return false;
   }
@@ -465,7 +482,9 @@ bool SquareSoundLocalizationService::estimateAngle(size_t sampleCount,
 }
 
 void SquareSoundLocalizationService::publishAngle(float angleDegrees,
-                                                  float quality) {
+                                                  float quality,
+                                                  float residualMeters,
+                                                  uint64_t measuredAtUs) {
   const float radians = angleDegrees * kPi / 180.0f;
   const float weight = (quality > 0.0f) ? quality : 1.0f;
   _angleCosines[_smoothingIndex] = cosf(radians);
@@ -487,6 +506,13 @@ void SquareSoundLocalizationService::publishAngle(float angleDegrees,
   if (smoothedAngle < 0.0f) {
     smoothedAngle += 360.0f;
   }
-  _latestAngleDegrees = smoothedAngle;
-  _angleAvailable = true;
+  Measurement measurement;
+  measurement.measuredAtUs = measuredAtUs;
+  measurement.angleDegrees = smoothedAngle;
+  // Residual belongs to the current fit, before temporal angle smoothing.
+  measurement.residualMeters = residualMeters;
+  portENTER_CRITICAL(&_measurementMux);
+  _latestMeasurement = measurement;
+  _measurementAvailable = true;
+  portEXIT_CRITICAL(&_measurementMux);
 }

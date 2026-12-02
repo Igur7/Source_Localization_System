@@ -12,16 +12,22 @@ public:
   struct Config {
     uint32_t sampleRateHz = 48000;
     size_t chunkSamples = 512;
-    float arrayWidthMeters = 0.134f;
-    float arrayHeightMeters = 0.140f;
+    float arrayWidthMeters = 0.090f;
+    float arrayHeightMeters = 0.090f;
     float speedOfSoundMetersPerSecond = 343.0f;
     float minimumRms = 80.0f;
     float minimumPairPeakRatio = 1.5f;
-    float maximumResidualMeters = 0.06f;
+    float maximumResidualMeters = 0.03f;
     size_t smoothingWindow = 5;
     uint32_t reportIntervalMs = 200;
     bool motionScoutDetectionEnabled = false;
     MotionScoutDetector::Config motionScoutConfig;
+  };
+
+  struct Measurement {
+    uint64_t measuredAtUs = 0;
+    float angleDegrees = 0.0f;
+    float residualMeters = 0.0f;
   };
 
   SquareSoundLocalizationService(Sph0645DualMicDriver& diagonalAMics,
@@ -29,6 +35,7 @@ public:
                                  const Config& config);
 
   bool takeLatestAngle(float& angleDegrees);
+  bool takeLatestMeasurement(Measurement& measurement);
 
 protected:
   bool onStart() override;
@@ -56,8 +63,10 @@ private:
   void releaseBuffers();
   void prepareSpectra(size_t sampleCount);
   PairDelay estimatePairDelay(uint8_t first, uint8_t second, size_t sampleCount);
-  bool estimateAngle(size_t sampleCount, float& angleDegrees, float& quality);
-  void publishAngle(float angleDegrees, float quality);
+  bool estimateAngle(size_t sampleCount, float& angleDegrees, float& quality,
+                     float& residualMeters);
+  void publishAngle(float angleDegrees, float quality, float residualMeters,
+                    uint64_t measuredAtUs);
 
   Sph0645DualMicDriver& _diagonalAMics;
   Sph0645DualMicDriver& _diagonalBMics;
@@ -75,6 +84,7 @@ private:
   float _angleWeights[kMaximumSmoothingWindow] = {};
   size_t _smoothingIndex = 0;
   size_t _smoothingCount = 0;
-  volatile bool _angleAvailable = false;
-  volatile float _latestAngleDegrees = 0.0f;
+  portMUX_TYPE _measurementMux = portMUX_INITIALIZER_UNLOCKED;
+  bool _measurementAvailable = false;
+  Measurement _latestMeasurement;
 };

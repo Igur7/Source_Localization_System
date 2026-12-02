@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <esp_timer.h>
 #include "drivers/Sph0645DualMicDriver.h"
 #include "drivers/MuxDriver.h"
 #ifdef FOUR_MIC_RECORDER
@@ -16,8 +17,8 @@ constexpr uint32_t kSampleRateHz = 48000;
 constexpr uint32_t kSampleRateHz = 48000;
 #endif
 constexpr size_t kChunkSamples = 512;
-constexpr float kArrayWidthMeters = 0.134f;   // lewo-prawo, między portami
-constexpr float kArrayHeightMeters = 0.140f;  // góra-dół, między portami
+constexpr float kArrayWidthMeters = 0.090f;   // lewo-prawo, między portami
+constexpr float kArrayHeightMeters = 0.090f;  // góra-dół, między portami
 
 // Przekątna A: top-left (LEFT) oraz bottom-right (RIGHT).
 constexpr int kDiagonalABclkPin = 11;
@@ -77,7 +78,7 @@ SquareSoundLocalizationService::Config makeLocalizationConfig() {
   config.speedOfSoundMetersPerSecond = 343.0f;
   config.minimumRms = 80.0f;
   config.minimumPairPeakRatio = 1.5f;
-  config.maximumResidualMeters = 0.06f;
+  config.maximumResidualMeters = 0.03f;
   config.smoothingWindow = 5;
   config.reportIntervalMs = 200;
   #ifdef MOTION_SCOUT_DETECTOR
@@ -100,6 +101,8 @@ SquareSoundLocalizationService activeService(
 MuxDriver mux;
 String commandBuffer;
 uint32_t serviceStopAtMs = 0;
+bool measurementLogging = false;
+uint64_t measurementStartedAtUs = 0;
 
 uint32_t parseDurationSeconds(const String& command) {
   const int separator = command.indexOf(' ');
@@ -121,12 +124,13 @@ void stopLocalization(const char* reason) {
   }
 
   mux.disable();
+  measurementLogging = false;
   serviceStopAtMs = 0;
   Serial.print("OK STOP ");
   Serial.println(reason);
 }
 
-void startLocalization(uint32_t durationSeconds) {
+void startLocalization(uint32_t durationSeconds, bool logMeasurements = false) {
   if (durationSeconds == 0) {
     Serial.println("ERR duration_seconds_required");
     return;
@@ -137,14 +141,17 @@ void startLocalization(uint32_t durationSeconds) {
   }
 
   mux.disable();
-  Serial.print("OK START ");
+  measurementLogging = logMeasurements;
+  Serial.print(logMeasurements ? "OK MEASURE " : "OK START ");
   Serial.println(durationSeconds);
   Serial.flush();
   delay(20);
 
+  measurementStartedAtUs = static_cast<uint64_t>(esp_timer_get_time());
   serviceStopAtMs = millis() + durationSeconds * 1000UL;
   if (!activeService.start()) {
     serviceStopAtMs = 0;
+    measurementLogging = false;
     Serial.println("ERR service_start_failed");
     return;
   }
@@ -153,6 +160,15 @@ void startLocalization(uint32_t durationSeconds) {
 void handleCommand(String command) {
   command.trim();
   command.toUpperCase();
+
+  if (command.startsWith("MEASURE ")) {
+#ifdef FOUR_MIC_RECORDER
+    Serial.println("ERR localization_profile_required");
+#else
+    startLocalization(parseDurationSeconds(command), true);
+#endif
+    return;
+  }
 
   if (command.startsWith("START ")) {
     startLocalization(parseDurationSeconds(command));
@@ -216,11 +232,19 @@ void loop() {
   }
 
 #ifndef FOUR_MIC_RECORDER
-  float angleDegrees = 0.0f;
-  if (activeService.takeLatestAngle(angleDegrees)) {
-    mux.showAngle(angleDegrees);
-    Serial.print("ANGLE ");
-    Serial.println(angleDegrees, 2);
+  SquareSoundLocalizationService::Measurement measurement;
+  if (activeService.takeLatestMeasurement(measurement)) {
+    mux.showAngle(measurement.angleDegrees);
+    if (measurementLogging) {
+      const uint64_t elapsedUs = measurement.measuredAtUs - measurementStartedAtUs;
+      Serial.printf("MEASUREMENT %llu %.2f %.4f\n",
+                    static_cast<unsigned long long>(elapsedUs),
+                    measurement.angleDegrees,
+                    measurement.residualMeters * 100.0f);
+    } else {
+      Serial.print("ANGLE ");
+      Serial.println(measurement.angleDegrees, 2);
+    }
   }
 #endif
 

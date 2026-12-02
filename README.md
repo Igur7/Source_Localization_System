@@ -35,3 +35,18 @@ Zamknij Serial Monitor przed nagrywaniem. Pliki `MK1.wav`–`MK4.wav` i wspólny
 Skrypt sam uruchamia i zatrzymuje zbieranie dźwięku.
 
 Piny PCB oraz konfiguracja trybu lokalizacji są opisane w [LOCALIZATION.md](LOCALIZATION.md).
+
+## Zapis wyników lokalizacji do TXT
+
+Po wgraniu aktualnego profilu lokalizacji:
+
+```bash
+~/.platformio/penv/bin/pio run -e esp32-s3-devkitc-1 -t upload
+~/.platformio/penv/bin/python pc_tools/record_angles.py --seconds 60
+```
+
+W `pomiary/<data_czas>.txt` zapisują się trzy kolumny: `czas_s`, `kat_deg`
+i `blad_dopasowania_cm`. Czas jest liczony na ESP32 od startu sesji.
+Skrypt sam rozpoczyna i kończy pomiar; Serial Monitor musi być zamknięty.
+Opcja `--output pomiary/test.txt` wybiera nazwę pliku.
+Szczegóły formatu i znaczenie błędu opisuje [LOCALIZATION.md](LOCALIZATION.md).
